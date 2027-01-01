@@ -25,6 +25,7 @@ type AccountTokens struct {
 	TokenType    string `json:"token_type,omitempty"`
 	Scope        string `json:"scope,omitempty"`
 	AccountID    string `json:"account_id,omitempty"`
+	AccountEmail string `json:"account_email,omitempty"`
 	ProjectID    string `json:"project_id,omitempty"`
 	PlanType     string `json:"plan_type,omitempty"`
 	// Region is the provider region serving the account when it is not the

@@ -143,7 +143,8 @@ func (client *TokenClient) completeAntigravityAccount(ctx context.Context, token
 	req.Header.Set("Authorization", "Bearer "+tokens.AccessToken)
 	req.Header.Set("User-Agent", AntigravityUserAgent())
 	var user struct {
-		ID string `json:"id"`
+		ID    string `json:"id"`
+		Email string `json:"email"`
 	}
 	if err := antigravityJSON(client.config.HTTPClient, req, &user); err != nil {
 		return err
@@ -152,6 +153,7 @@ func (client *TokenClient) completeAntigravityAccount(ctx context.Context, token
 		return fmt.Errorf("Antigravity profile omitted account id")
 	}
 	tokens.AccountID = user.ID
+	tokens.AccountEmail = strings.TrimSpace(user.Email)
 	type tier struct {
 		ID      string `json:"id"`
 		Default bool   `json:"isDefault"`

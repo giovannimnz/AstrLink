@@ -1,0 +1,5 @@
+{
+  "id": "astrlink-composite",
+  "description": "One conversation across independently configured runtimes",
+  "requirements": { "paseo": ">=0.14.0 <0.15.0" }
+}

@@ -66,8 +66,7 @@ func (s *DesktopToysSwitched) UnmarshalJSON(data []byte) error {
 // DesktopToysOn is which desktop toys are out: each switch as flipped, or
 // its default.
 type DesktopToysOn struct {
-	// Pet is one big girl for every conversation, to pat, poke and throw;
-	// out unless switched off.
+	// Pet is shown only after the user switches it on.
 	Pet bool
 }
 
@@ -125,11 +124,7 @@ type DesktopToysPreferences struct {
 
 // On reports which toys are out.
 func (d DesktopToysPreferences) On() DesktopToysOn {
-	pet := true
-	if d.Switched.Pet != nil {
-		pet = *d.Switched.Pet
-	}
-	return DesktopToysOn{Pet: pet}
+	return DesktopToysOn{Pet: d.Switched.Pet != nil && *d.Switched.Pet}
 }
 
 // DefaultDesktopToys are the toy settings of a file that has none: nothing

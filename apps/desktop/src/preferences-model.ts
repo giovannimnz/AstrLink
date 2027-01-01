@@ -146,7 +146,7 @@ export interface DesktopToysOn {
 
 /** Each switch as flipped, or its default; mirrors `DesktopToysPreferences::on`. */
 export function toysOn(toys: DesktopToysPreferences): DesktopToysOn {
-  return { pet: toys.switched.pet ?? true };
+  return { pet: toys.switched.pet === true };
 }
 
 /** Mirrors `DesktopToysPreferences::default()`: nothing flipped yet. */

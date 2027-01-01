@@ -28,11 +28,13 @@ type TokenSource struct {
 }
 
 type tokenLifecycle struct {
+	rotation    uint64
 	generation  uint64
 	invalidated bool
 }
 
 type refreshCall struct {
+	persisted  bool
 	done       chan struct{}
 	generation uint64
 	tokens     AccountTokens
@@ -95,74 +97,78 @@ func (source *TokenSource) Activate(accountID contract.SubscriptionAccountID) {
 }
 
 func (source *TokenSource) AccessToken(ctx context.Context, accountID contract.SubscriptionAccountID) (AccountTokens, error) {
-	if source.client.config.ResolveProxy != nil {
-		var err error
-		ctx, err = source.client.config.ResolveProxy(ctx, accountID)
-		if err != nil {
-			return AccountTokens{}, err
-		}
-	}
-	if source.invalidated(accountID) {
-		return AccountTokens{}, ErrTokenSourceInvalidated
-	}
-	tokens, err := source.store.Get(ctx, accountID)
-	if err != nil {
-		return AccountTokens{}, err
-	}
-	if source.now().Add(source.skew).Before(tokens.ExpiresAt) {
-		if source.invalidated(accountID) {
-			return AccountTokens{}, ErrTokenSourceInvalidated
-		}
-		return tokens, nil
-	}
-	return source.refresh(ctx, accountID, tokens)
+	tokens, _, err := source.token(ctx, accountID, nil)
+	return tokens, err
 }
 
 // RefreshRejected refreshes accountID after the provider rejected
 // rejectedAccessToken. Callers holding the same rejected token share one
 // refresh, and nothing is refreshed once the stored token has already rotated.
 func (source *TokenSource) RefreshRejected(ctx context.Context, accountID contract.SubscriptionAccountID, rejectedAccessToken string) (bool, error) {
-	if source.client.config.ResolveProxy != nil {
-		var err error
-		ctx, err = source.client.config.ResolveProxy(ctx, accountID)
-		if err != nil {
-			return false, err
-		}
-	}
-	if source.invalidated(accountID) {
-		return false, ErrTokenSourceInvalidated
-	}
-	tokens, err := source.store.Get(ctx, accountID)
-	if err != nil {
-		return false, err
-	}
-	if rejectedAccessToken == "" || tokens.AccessToken != rejectedAccessToken {
-		return false, nil
-	}
-	if _, err := source.refresh(ctx, accountID, tokens); err != nil {
-		return false, err
-	}
-	return true, nil
+	_, rotated, err := source.token(ctx, accountID, &rejectedAccessToken)
+	return rotated, err
 }
 
-func (source *TokenSource) refresh(ctx context.Context, accountID contract.SubscriptionAccountID, current AccountTokens) (AccountTokens, error) {
-	source.mu.Lock()
-	lifecycle := source.lifecycles[accountID]
-	if lifecycle.invalidated {
-		source.mu.Unlock()
-		return AccountTokens{}, ErrTokenSourceInvalidated
+// Pin the authorization before resolving the proxy. A rotation may be reread
+// within this generation, but a replacement authorization cannot be adopted.
+func (source *TokenSource) token(ctx context.Context, id contract.SubscriptionAccountID, rejected *string) (AccountTokens, bool, error) {
+	before := source.lifecycle(id)
+	if before.invalidated {
+		return AccountTokens{}, false, ErrTokenSourceInvalidated
 	}
-	if call, ok := source.inflight[accountID]; ok {
-		source.mu.Unlock()
-		return waitForRefresh(ctx, call)
+	if source.client.config.ResolveProxy != nil {
+		var err error
+		ctx, err = source.client.config.ResolveProxy(ctx, id)
+		if err != nil {
+			return AccountTokens{}, false, err
+		}
+		if source.lifecycle(id).generation != before.generation {
+			return AccountTokens{}, false, ErrTokenSourceInvalidated
+		}
 	}
-	call := &refreshCall{
-		done:       make(chan struct{}),
-		generation: lifecycle.generation,
-	}
-	source.inflight[accountID] = call
-	source.mu.Unlock()
+	for {
+		current, err := source.store.Get(ctx, id)
+		if err != nil {
+			return AccountTokens{}, false, err
+		}
+		var needsRefresh bool
+		if rejected != nil {
+			needsRefresh = *rejected != "" && current.AccessToken == *rejected
+		} else {
+			needsRefresh = !source.now().Add(source.skew).Before(current.ExpiresAt)
+		}
 
+		// Check the snapshot and join or register a flight under the same
+		// lock. An entire rotation can finish during Get, leaving no flight.
+		source.mu.Lock()
+		lifecycle := source.lifecycles[id]
+		if lifecycle.invalidated || lifecycle.generation != before.generation {
+			source.mu.Unlock()
+			return AccountTokens{}, false, ErrTokenSourceInvalidated
+		}
+		if lifecycle.rotation != before.rotation {
+			source.mu.Unlock()
+			before = lifecycle
+			continue
+		}
+		if !needsRefresh {
+			source.mu.Unlock()
+			return current, false, nil
+		}
+		if call := source.inflight[id]; call != nil {
+			source.mu.Unlock()
+			tokens, err := waitForRefresh(ctx, call)
+			return tokens, err == nil, err
+		}
+		call := &refreshCall{done: make(chan struct{}), generation: lifecycle.generation}
+		source.inflight[id] = call
+		source.mu.Unlock()
+		tokens, err := source.refresh(ctx, id, current, call)
+		return tokens, err == nil, err
+	}
+}
+
+func (source *TokenSource) refresh(ctx context.Context, accountID contract.SubscriptionAccountID, current AccountTokens, call *refreshCall) (AccountTokens, error) {
 	refreshed, err := source.client.RefreshAccount(ctx, current)
 	if err != nil {
 		if errors.Is(err, ErrInvalidGrant) {
@@ -184,8 +190,12 @@ func (source *TokenSource) refresh(ctx context.Context, accountID contract.Subsc
 	if refreshed.RefreshToken == "" {
 		refreshed.RefreshToken = current.RefreshToken
 	}
+	// A refresh can supply a previously unknown subject, but changing a
+	// known provider identity requires a separate authorization.
 	if refreshed.AccountID == "" {
 		refreshed.AccountID = current.AccountID
+	} else if current.AccountID != "" && current.AccountID != refreshed.AccountID {
+		return source.finishRefresh(accountID, call, AccountTokens{}, errors.New("subscription identity changed during refresh"))
 	}
 	refreshed.ProjectID, refreshed.PlanType = current.ProjectID, current.PlanType
 	if refreshed.Region == "" {
@@ -194,6 +204,8 @@ func (source *TokenSource) refresh(ctx context.Context, accountID contract.Subsc
 	if err := source.store.Put(ctx, accountID, refreshed); err != nil {
 		return source.finishRefresh(accountID, call, AccountTokens{}, err)
 	}
+	// Even a failing metadata hook cannot undo the credential rotation.
+	call.persisted = true
 	if source.onRotated != nil {
 		if err := source.onRotated(ctx, accountID, refreshed); err != nil {
 			return source.finishRefresh(
@@ -207,10 +219,10 @@ func (source *TokenSource) refresh(ctx context.Context, accountID contract.Subsc
 	return source.finishRefresh(accountID, call, refreshed, nil)
 }
 
-func (source *TokenSource) invalidated(accountID contract.SubscriptionAccountID) bool {
+func (source *TokenSource) lifecycle(accountID contract.SubscriptionAccountID) tokenLifecycle {
 	source.mu.Lock()
 	defer source.mu.Unlock()
-	return source.lifecycles[accountID].invalidated
+	return source.lifecycles[accountID]
 }
 
 func (source *TokenSource) markInvalidated(accountID contract.SubscriptionAccountID) {
@@ -250,6 +262,10 @@ func (source *TokenSource) finishRefresh(
 	}
 	if err != nil {
 		tokens = AccountTokens{}
+	}
+	if call.persisted {
+		lifecycle.rotation++
+		source.lifecycles[accountID] = lifecycle
 	}
 	call.tokens = tokens
 	call.err = err
