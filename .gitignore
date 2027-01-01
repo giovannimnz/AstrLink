@@ -91,3 +91,7 @@ flax_model*.msgpack
 apps/desktop/dist-web/
 core/internal/console/webui/*
 !core/internal/console/webui/placeholder.html
+
+# Local planning, dependency graphs and validation artifacts
+/graphify-out/
+/.planning/

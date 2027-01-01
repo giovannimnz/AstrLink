@@ -98,6 +98,7 @@ func testPetMode(t *testing.T, dev bool) *petFixture {
 	right := rect{1400, 0, 1280, 720}
 	sys := &fakeDesktop{ticks: make(chan time.Time), samples: make(chan probeSample), screens: geometry{screens: []screen{{b, b, 1}, {right, right, 1}}}}
 	f := &petFixture{sys: sys, router: &toyRouter{Router: bridge.NewRouter()}, prefs: Prefs{DesktopToysPreferences: prefs.DefaultDesktopToys(), Locale: prefs.LocaleEn}, nav: make(chan scene.ActionKind, 5)}
+	f.prefs.Switched.Pet = new(true)
 	f.env = core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop, PixelRatio: 1, FontScale: 1, WindowCapabilities: desktop.WindowCapabilities{Place: true, Transparent: true},
 		Displays: []core.DisplayInfo{{Main: true, Scale: 1, Frame: core.Bounds{Size: core.Size{Width: 1280, Height: 720}}}}}
 	clock := core.NewManualClock(time.Date(2026, 11, 11, 12, 0, 0, 0, time.Local))
@@ -122,6 +123,20 @@ func mode(s *nsgotest.Surface) core.WindowPointerEvents {
 		}
 	}
 	return m
+}
+
+func TestNativeOverlayRequiresPetOptIn(t *testing.T) {
+	f := testPet(t)
+	f.prefs.Switched.Pet = nil
+	f.apply()
+	if f.p != nil || len(f.Opened) != 0 {
+		t.Fatal("startup built a pet window without opt-in")
+	}
+	f.prefs.Switched.Pet = new(true)
+	f.apply()
+	if f.p == nil || len(f.Surfaces()) != 1 {
+		t.Fatal("explicit activation did not open the pet")
+	}
 }
 
 func TestNativeOverlayGeneration(t *testing.T) {
@@ -157,7 +172,7 @@ func TestNativeOverlayGeneration(t *testing.T) {
 	if mode(s) != desktop.WindowPointerNone || f.p != nil || old.ctx.Err() == nil || len(f.Surfaces()) != 0 || f.sys.closed.Load() != 1 {
 		t.Fatal("workers or panel survived toggle off")
 	}
-	f.prefs.Switched.Pet = nil
+	f.prefs.Switched.Pet = new(true)
 	f.apply()
 	next := f.p
 	f.Post(func() {
@@ -413,7 +428,7 @@ func TestNativeTeaAndWardrobe(t *testing.T) {
 	}
 	f.prefs.Switched.Pet = new(false)
 	f.apply()
-	f.prefs.Switched.Pet = nil
+	f.prefs.Switched.Pet = new(true)
 	f.apply()
 	got := f.p.latest.Load().Companionship
 	if got.Days != 1 || got.Gemini.Outfit != scene.MenuPlain || !got.Gemini.FavoriteFound || got.Gemini.LastDrink != scene.Cocoa || got.Gemini.Affinity != 3 || got.Gemini.TeaStamps != 1 || got.Shelf.Cups != (scene.TeaStock{0, 1}) || got.Gemini.Book.Count(scene.Soda) != 1 || got.Gemini.Book.Count(scene.Cocoa) != 1 || got.Shelf.FedToday != 2 || got.Shelf.Balance != (scene.TeaBalance{Turns: 1, Tokens: 60_550_000}) {

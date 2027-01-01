@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/astrlink/core/contract"
 	"github.com/QuantumNous/astrlink/core/internal/networkproxy"
@@ -26,7 +28,7 @@ type sessionSecrets struct {
 	state        string
 	pkce         PkceCodes
 	redirectURI  string
-	listener     net.Listener
+	listeners    []net.Listener
 	cancel       context.CancelFunc
 }
 
@@ -170,19 +172,24 @@ func (manager *SessionManager) beginBrowserAuthorization(
 	if err != nil {
 		return contract.AuthorizationSession{}, err
 	}
-	listener, port, err := manager.listenLoopback()
+	listeners, port, err := manager.listenLoopback()
 	if err != nil {
 		return contract.AuthorizationSession{}, err
+	}
+	closeAll := func() {
+		for _, l := range listeners {
+			_ = l.Close()
+		}
 	}
 	browserRedirect := fmt.Sprintf("http://localhost:%d%s", port, manager.config.RedirectPath)
 	authURL, err := manager.buildAuthorizeURL(ctx, browserRedirect, state, pkce.Challenge)
 	if err != nil {
-		_ = listener.Close()
+		closeAll()
 		return contract.AuthorizationSession{}, err
 	}
 	sessionID, err := manager.newID()
 	if err != nil {
-		_ = listener.Close()
+		closeAll()
 		return contract.AuthorizationSession{}, err
 	}
 	now := manager.config.Now().UTC()
@@ -197,7 +204,7 @@ func (manager *SessionManager) beginBrowserAuthorization(
 	secrets := &sessionSecrets{
 		proxyContext: sessionContext,
 		state:        state, pkce: pkce, redirectURI: browserRedirect,
-		listener: listener, cancel: cancel,
+		listeners: listeners, cancel: cancel,
 	}
 	server := &http.Server{
 		Handler:           manager.callbackHandler(sessionID, secrets),
@@ -205,9 +212,12 @@ func (manager *SessionManager) beginBrowserAuthorization(
 	}
 	manager.sessions[sessionID] = &trackedSession{public: public, secrets: secrets}
 	manager.byService[serviceID] = sessionID
-	go func() {
-		_ = server.Serve(listener)
-	}()
+	for _, listener := range listeners {
+		l := listener
+		go func() {
+			_ = server.Serve(l)
+		}()
+	}
 	go manager.expireAfter(sessionContext, sessionID, manager.config.SessionTTL)
 	return public, nil
 }
@@ -373,7 +383,7 @@ func (manager *SessionManager) CancelAllForService(serviceID contract.ServiceID)
 	}
 }
 
-func (manager *SessionManager) listenLoopback() (net.Listener, int, error) {
+func (manager *SessionManager) listenLoopback() ([]net.Listener, int, error) {
 	candidates := []int{manager.config.PreferredPort, manager.config.FallbackPort}
 	var lastErr error
 	seen := make(map[int]struct{}, len(candidates))
@@ -385,17 +395,23 @@ func (manager *SessionManager) listenLoopback() (net.Listener, int, error) {
 			continue
 		}
 		seen[port] = struct{}{}
-		listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		v4, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port))
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		address, ok := listener.Addr().(*net.TCPAddr)
+		address, ok := v4.Addr().(*net.TCPAddr)
 		if !ok {
-			_ = listener.Close()
+			_ = v4.Close()
 			return nil, 0, fmt.Errorf("callback listener address is not TCP")
 		}
-		return listener, address.Port, nil
+		listeners := []net.Listener{v4}
+		// Best-effort IPv6 loopback binding so browsers resolving localhost to
+		// [::1] first connect directly without depending on IPv4 fallback.
+		if v6, err := net.Listen("tcp6", fmt.Sprintf("[::1]:%d", address.Port)); err == nil {
+			listeners = append(listeners, v6)
+		}
+		return listeners, address.Port, nil
 	}
 	if lastErr == nil {
 		lastErr = ErrCallbackPortsUnavailable
@@ -479,10 +495,12 @@ func (manager *SessionManager) callbackHandler(sessionID contract.AuthorizationS
 		defer cancel()
 		tokens, err := manager.tokens.ExchangeCode(ctx, code, secrets.pkce.Verifier, secrets.redirectURI)
 		if err != nil {
+			msg := formatExchangeErrorMessage(err)
+			log.Printf("oauth callback code exchange failed (provider=%s): %s", manager.config.Provider, msg)
 			manager.failSession(sessionID, &contract.SubscriptionError{
-				Code: ErrCodeCallbackFailed, Message: "authorization code exchange failed",
+				Code: ErrCodeCallbackFailed, Message: msg,
 			})
-			writeCallbackPage(writer, false, "Authorization code exchange failed.")
+			writeCallbackPage(writer, false, msg)
 			return
 		}
 		if err := manager.completeSession(ctx, sessionID, tokens); err != nil {
@@ -632,8 +650,10 @@ func (manager *SessionManager) closeListenerLocked(session *trackedSession) {
 	if session.secrets.cancel != nil {
 		session.secrets.cancel()
 	}
-	if session.secrets.listener != nil {
-		_ = session.secrets.listener.Close()
+	for _, listener := range session.secrets.listeners {
+		if listener != nil {
+			_ = listener.Close()
+		}
 	}
 	session.secrets = nil
 }
@@ -659,6 +679,45 @@ func writeCallbackPage(writer http.ResponseWriter, ok bool, message string) {
 	}
 	_, _ = io.WriteString(writer, "<!doctype html><html><head><meta charset=\"utf-8\"><title>"+title+
 		"</title></head><body><h1>"+title+"</h1><p>"+htmlEscape(message)+"</p></body></html>")
+}
+
+func formatExchangeErrorMessage(err error) string {
+	const base = "authorization code exchange failed"
+	if err == nil {
+		return base
+	}
+	detail := strings.Join(strings.Fields(strings.TrimSpace(err.Error())), " ")
+	if detail == "" {
+		return base
+	}
+	lower := strings.ToLower(detail)
+	for _, secret := range []string{
+		"bearer ", "access_token", "refresh_token", "id_token",
+		"device_auth_id", "code_verifier", "authorization_code",
+	} {
+		if strings.Contains(lower, secret) {
+			return base
+		}
+	}
+	if strings.Contains(detail, "eyJ") {
+		return base
+	}
+	msg := base + ": " + detail
+	const maxRunes = 240
+	if utf8.RuneCountInString(msg) <= maxRunes {
+		return msg
+	}
+	var out strings.Builder
+	count := 0
+	for _, r := range msg {
+		if count >= maxRunes-3 {
+			break
+		}
+		out.WriteRune(r)
+		count++
+	}
+	out.WriteString("...")
+	return out.String()
 }
 
 func htmlEscape(value string) string {

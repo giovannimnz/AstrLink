@@ -99,7 +99,7 @@ func NewManager(accounts AccountStore, credentials accountauth.AccountCredential
 	}
 	manager.sessions = accountauth.NewSessionManager(oauth, credentials, manager.persistAuthorizedTokens)
 	tokenClient := accountauth.NewTokenClient(oauth)
-	manager.tokens = accountauth.NewTokenSource(credentials, tokenClient, oauth.RefreshSkew, now)
+	manager.tokens = accountauth.NewTokenSource(codexCredentials{credentials, manager}, tokenClient, oauth.RefreshSkew, now)
 	manager.tokens.SetHooks(manager.onTokenRotated, manager.onInvalidGrant)
 	claude := providerOverride(overrides, contract.SubscriptionProviderClaudeCode, 0, oauth)
 	manager.claudeConfig = claude
@@ -742,7 +742,7 @@ func (manager *Manager) persistAuthorizedTokens(ctx context.Context, session con
 		}
 		account.Status = contract.SubscriptionStatusConnected
 		account.CredentialRef = accountauth.CredentialRefFor(account.ID)
-		account.AccountHint = maskAccountHint(tokens.AccountID)
+		account.AccountHint = accountHintFromTokens(tokens)
 		account.ProviderAccountID = tokens.AccountID
 		account.TokenExpiresAt = &expires
 		account.LastRefreshAt = &now
@@ -1040,6 +1040,24 @@ func randomSubscriptionAccountID() (contract.SubscriptionAccountID, error) {
 		return "", err
 	}
 	return contract.ServiceID("service_" + hex.EncodeToString(raw[:])), nil
+}
+
+func accountHintFromTokens(tokens accountauth.AccountTokens) string {
+	if username := emailUsername(tokens.AccountEmail); username != "" {
+		return username
+	}
+	return maskAccountHint(tokens.AccountID)
+}
+
+func emailUsername(email string) string {
+	email = strings.TrimSpace(email)
+	if email == "" {
+		return ""
+	}
+	if at := strings.IndexByte(email, '@'); at > 0 {
+		return strings.TrimSpace(email[:at])
+	}
+	return ""
 }
 
 func maskAccountHint(accountID string) string {

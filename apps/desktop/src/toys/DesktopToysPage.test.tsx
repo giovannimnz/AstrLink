@@ -99,19 +99,19 @@ describe("DesktopToysPage", () => {
     await render();
     expect(container.querySelector("h1")?.textContent).toBe("桌宠");
     expect(container.textContent).not.toContain("小人");
-    expect(toggle().dataset.pet).toBe("true");
+    expect(toggle().dataset.pet).toBe("false");
   });
 
   it("saves a change on its own and keeps what the host saved", async () => {
     await render();
     const saved = {
       ...defaultDesktopToys(),
-      switched: { pet: false },
+      switched: { pet: true },
     };
     bridge.updateDesktopToys.mockResolvedValue(snapshot(saved));
     await act(async () => toggle().click());
     expect(bridge.updateDesktopToys).toHaveBeenCalledWith(saved);
-    expect(toggle().dataset.pet).toBe("false");
+    expect(toggle().dataset.pet).toBe("true");
     expect(container.querySelector('[role="status"]')).toBeNull();
   });
 
@@ -119,7 +119,7 @@ describe("DesktopToysPage", () => {
     await render();
     bridge.updateDesktopToys.mockRejectedValue(new Error("disk full"));
     await act(async () => toggle().click());
-    expect(toggle().dataset.pet).toBe("true");
+    expect(toggle().dataset.pet).toBe("false");
     expect(container.textContent).toContain("disk full");
     expect(toggle().disabled).toBe(false);
   });

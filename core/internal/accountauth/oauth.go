@@ -358,14 +358,40 @@ func (client *TokenClient) parseTokenResponse(body []byte, status int, previousR
 	default:
 		accountID = accountIDFromIDToken(parsed.IDToken)
 	}
+	accountEmail := strings.TrimSpace(jwtStringClaim(parsed.IDToken, "email"))
+	if accountEmail == "" {
+		accountEmail = emailFromOpenAIProfileClaim(parsed.AccessToken)
+	}
 	return AccountTokens{
 		AccessToken:  parsed.AccessToken,
 		RefreshToken: refresh,
 		TokenType:    parsed.TokenType,
 		Scope:        parsed.Scope,
 		AccountID:    accountID,
+		AccountEmail: accountEmail,
 		ExpiresAt:    client.config.Now().UTC().Add(time.Duration(expiresIn) * time.Second),
 	}, nil
+}
+
+func emailFromOpenAIProfileClaim(token string) string {
+	parts := strings.Split(token, ".")
+	if len(parts) < 2 {
+		return ""
+	}
+	payload, err := decodeJWTSegment(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return ""
+	}
+	if profile, ok := claims["https://api.openai.com/profile"].(map[string]any); ok {
+		if value, ok := profile["email"].(string); ok {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
 }
 
 func accountIDFromIDToken(idToken string) string {

@@ -160,9 +160,9 @@ func TestMissingFileUsesSafeDefaultsWithoutClaimingAnError(t *testing.T) {
 	if !reflect.DeepEqual(snapshot.Values, Default(DefaultInferencePort)) || snapshot.LoadWarning != nil {
 		t.Fatalf("snapshot %+v", snapshot)
 	}
-	// A new install has the big pet out without saving her switch.
-	if !snapshot.Values.DesktopToys.On().Pet {
-		t.Fatal("a new install starts with the big pet in")
+	// The pet is off at first launch without saving an explicit choice.
+	if snapshot.Values.DesktopToys.On().Pet {
+		t.Fatal("the pet starts enabled on a fresh install")
 	}
 	var saved struct {
 		DesktopToys struct {
@@ -223,7 +223,7 @@ func TestExistingInstallWithoutSavedPreferencesKeepsLegacyPort(t *testing.T) {
 	directory := t.TempDir()
 	writeFile(t, filepath.Join(directory, "astrlink.db"), "")
 	snapshot := load(directory).Snapshot()
-	if snapshot.Values.InferencePort != 8317 || snapshot.LoadWarning != nil || !snapshot.Values.DesktopToys.On().Pet {
+	if snapshot.Values.InferencePort != 8317 || snapshot.LoadWarning != nil || snapshot.Values.DesktopToys.On().Pet {
 		t.Fatalf("snapshot %+v", snapshot)
 	}
 	if _, err := os.Stat(filepath.Join(directory, fileName)); err == nil {
@@ -240,7 +240,7 @@ func TestFirstRunAndUnusableFilesStartInTheSystemLanguage(t *testing.T) {
 		t.Fatalf("first run %+v", s)
 	}
 	writeFile(t, filepath.Join(directory, fileName), "{no")
-	if s := loadZh(); s.Values.Locale != LocaleZhCN || s.LoadWarning == nil || !s.Values.DesktopToys.On().Pet {
+	if s := loadZh(); s.Values.Locale != LocaleZhCN || s.LoadWarning == nil || s.Values.DesktopToys.On().Pet {
 		t.Fatalf("unparseable %+v", s)
 	}
 	// An explicit choice outlives other invalid settings in the same file.

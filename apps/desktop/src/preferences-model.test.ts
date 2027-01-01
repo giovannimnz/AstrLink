@@ -165,8 +165,11 @@ describe("preferences IPC contract", () => {
     expect(() => withToys({ switched: { pet: "off" } })).toThrow(
       "$.values.desktop_toys.switched.pet",
     );
-    // Nothing flipped: the big pet is out. Flipped by hand, she stays as set.
-    expect(toysOn(withToys({}).values.desktop_toys)).toEqual({ pet: true });
+    // Without opt-in, the desktop pet stays off.
+    expect(toysOn(withToys({}).values.desktop_toys)).toEqual({ pet: false });
+    expect(
+      toysOn(withToys({ switched: { pet: true } }).values.desktop_toys),
+    ).toEqual({ pet: true });
     expect(
       toysOn(withToys({ switched: { pet: false } }).values.desktop_toys),
     ).toEqual({ pet: false });

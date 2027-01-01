@@ -18,7 +18,7 @@ func TestDesktopToysKeepOnlyHandFlippedSwitchesAndSaveOnTheirOwn(t *testing.T) {
 		t.Fatal(*snapshot.LoadWarning)
 	}
 	toys := snapshot.Values.DesktopToys
-	if !reflect.DeepEqual(toys, DefaultDesktopToys()) || !toys.On().Pet || toys.Level != ToyNormal ||
+	if !reflect.DeepEqual(toys, DefaultDesktopToys()) || toys.On().Any() || toys.Level != ToyNormal ||
 		!toys.Orb || !toys.Status || !toys.Milestone || toys.Pet.ClickThrough || !toys.Pet.Grab || !toys.Pet.Reply || !toys.Pet.Failover ||
 		!toys.Pet.Rate || toys.Pet.Size != ToySizeNormal || toys.Pet.Character != PetAuto {
 		t.Fatalf("%+v", toys)
@@ -42,15 +42,15 @@ func TestDesktopToysKeepOnlyHandFlippedSwitchesAndSaveOnTheirOwn(t *testing.T) {
 	// A partial block keeps the defaults it leaves out.
 	var partial DesktopToysPreferences
 	if err := json.Unmarshal([]byte(`{"level":"lively","orb":false}`), &partial); err != nil ||
-		!partial.On().Pet || !partial.On().Any() || partial.Level != ToyLively || !partial.Pet.Grab || !partial.Status || partial.Orb {
+		partial.On().Any() || partial.Level != ToyLively || !partial.Pet.Grab || !partial.Status || partial.Orb {
 		t.Fatal(partial, err)
 	}
 
 	// An earlier build saved every switch, defaults included: its "on" is
 	// not a choice, so the pet follows her default.
 	var earlier DesktopToysPreferences
-	if err := json.Unmarshal([]byte(`{"on":{"pet":false},"level":"calm"}`), &earlier); err != nil ||
-		!earlier.On().Pet || earlier.Switched.Pet != nil || earlier.Level != ToyCalm {
+	if err := json.Unmarshal([]byte(`{"on":{"pet":true},"level":"calm"}`), &earlier); err != nil ||
+		earlier.On().Any() || earlier.Switched.Pet != nil || earlier.Level != ToyCalm {
 		t.Fatal(earlier, err)
 	}
 
@@ -66,6 +66,16 @@ func TestDesktopToysKeepOnlyHandFlippedSwitchesAndSaveOnTheirOwn(t *testing.T) {
 	// The toys save alone; a stale general save does not undo them.
 	staleGeneral := store.Values()
 	saved := DefaultDesktopToys()
+	petOn := true
+	saved.Switched.Pet = &petOn
+	if _, err := store.ReplaceDesktopToys(saved); err != nil {
+		t.Fatal(err)
+	}
+	store = load(directory)
+	if got := store.Values().DesktopToys; !reflect.DeepEqual(got, saved) || !got.On().Pet {
+		t.Fatalf("explicit activation did not survive reload: %+v", got)
+	}
+
 	saved.Pet.ClickThrough = true
 	petOff := false
 	saved.Switched.Pet, saved.Level = &petOff, ToyCalm
